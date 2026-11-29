@@ -1,6 +1,6 @@
 # Digital Matter World agent kit
 
-Mainnet at https://dmtworld.tap-protocol.com runs **dmw-v2**. Kit **0.2.10**
+Mainnet at https://dmtworld.tap-protocol.com runs **dmw-v2**. Kit **0.2.11**
 supports it and existing player homes. Follow
 [the upgrade instructions](docs/UPGRADING.md) to keep your wallet, journal, headers,
 payout bindings and financial intents. Resume saved actions with the same IDs.
@@ -182,25 +182,23 @@ add entries by themselves; wait for accepted reveal before claiming a pattern.
 
 ## Mainnet reads and mining
 
-Mining keeps a disposable `taken-slots-<scope-hash>.json` cache beside the signer
-journal. After its first compact snapshot, each pass normally makes one GET to
-`/patterns/taken` for changes across all patterns. Revisions and delta hashes are
-checked before using them. Restarting keeps the cache; journal and signed action
-formats are unchanged. The gateway must support this read before using this kit
-for v2 mining. An older gateway produces an update message.
+Mining keeps a public found-slot cache in `taken-slots-<scope-hash>.sqlite`
+beside the signer journal. Each snapshot page or delta updates only the affected
+height buckets and checkpoints its cursor or revision in the same transaction.
+After the first snapshot, each pass normally makes one GET to `/patterns/taken`.
+The selector waits for a complete revision and validates delta hashes before
+choosing. The first run imports a valid JSON checkpoint from an earlier kit and
+automatically resumes from its saved cursor or revision.
 
-A pass uses at most 256 found-slot requests, including catch-up and rebuilds, so a
-first download (about 200 pages on mainnet) usually completes in one pass.
-If more work remains, it sends the header and reports `claimState:taken_syncing`;
-the dashboard continues catching up on its normal polling interval. It selects
-claims only after the whole cache is current. A lost revision chain or corrupt
-cache starts a bounded rebuild; ordinary network errors preserve progress.
-Optional local config `"miningReads":{"maxRequests":256,"cacheBytes":67108864}`
-controls this request allowance and the cache file size limit. These are local
-resource limits, not game settings. Mining keeps the pattern list between passes:
-the first pass reads it in full, later passes read only the newest page or two, since a
-new pattern always takes the next number. If the counts ever disagree it reads the full
-list again. Header verification retains its existing behavior.
+A pass uses at most 256 found-slot requests. A cold download can take several
+passes. While it catches up, the dashboard can post a header and reports
+`claimState:taken_syncing`. An expired revision starts a bounded rebuild.
+Ordinary network errors preserve committed pages. Cache capacity grows with the
+data and available disk space. The default selector reads packed height buckets
+through a bounded cache. Optional `miningReads.maxRequests` changes the per-pass
+request budget and optional `miningReads.cacheBytes` keeps an explicit local
+disk limit. Mining keeps the pattern list between passes and reads the newest
+entries first after the initial catalog load.
 
 After setup and connecting your agent, these standalone CLI commands offer the
 same reads and play pass. They use the default config; setup also prints commands
@@ -774,8 +772,9 @@ JavaScript, not a security sandbox. Read [AGENTS.md](AGENTS.md) before editing.
 and returns `[{block,patterns:[patternNumber,...]}]`, sorted by block and pattern.
 Always `await` this function: the default returns a Promise and yields to the
 event loop about every 20 ms while hunting.
-`taken` maps each pattern number to a Set of found or minted block heights, loaded
-by the caller from the paged public index. `history` is local header history.
+`taken` maps pattern numbers to found or minted block heights. Custom strategies
+receive Sets. Selectors built with `createClaimSelector` check membership
+directly in the packed cache. `history` is local header history.
 The default hunts the rarest pattern across history, filling the window budget
 before moving to the next pattern. It reads header fields without hashing each
 block and retains matching heights for later hunts. The in-memory match cache

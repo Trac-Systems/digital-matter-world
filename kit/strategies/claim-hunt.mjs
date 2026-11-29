@@ -98,10 +98,13 @@ function contains(entry, block) {
   return low < entry.size && at(entry, low) === block;
 }
 
+const claimSelectors = new WeakSet();
+export const usesCompactTaken = strategy => claimSelectors.has(strategy);
+
 export function createClaimSelector({ cacheBytes = CLAIM_HUNT_DEFAULTS.cacheBytes, sliceMs = CLAIM_HUNT_DEFAULTS.sliceMs,
   cache = new ClaimMatchCache({ maxBytes: cacheBytes }) } = {}) {
   if (!Number.isFinite(sliceMs) || sliceMs <= 0 || sliceMs > 20) throw Error('Claim slice must be greater than zero and at most 20 ms');
-  return async function chooseClaims({ history, patterns = [], taken = {}, claimsPerWindow = CLAIM_DEFAULTS.claimsPerWindow,
+  async function chooseClaims({ history, patterns = [], taken = {}, claimsPerWindow = CLAIM_DEFAULTS.claimsPerWindow,
     claimableHeight = history.length - 1, window = claimableHeight }) {
     const budget = Math.min(MAX_CLAIMS_PER_WINDOW, Math.max(0, claimsPerWindow));
     if (!(budget > 0) || !patterns.length || !history.length) return [];
@@ -158,7 +161,9 @@ export function createClaimSelector({ cacheBytes = CLAIM_HUNT_DEFAULTS.cacheByte
       return [...plots.values()].sort((a, b) => a.block - b.block)
         .map(row => ({ ...row, patterns: row.patterns.sort((a, b) => a - b) }));
     });
-  };
+  }
+  claimSelectors.add(chooseClaims);
+  return chooseClaims;
 }
 
 export const chooseClaims = createClaimSelector();

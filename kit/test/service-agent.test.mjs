@@ -19,6 +19,18 @@ import { publicAddress } from '../lib/keyring.mjs';
 import { loadHistory } from '../lib/headers.mjs';
 import { cleanup, temp, testWallet, history, patterns, fakeTrac, witnesses } from './helpers.mjs';
 
+test('the action queue releases responses and advances after a failure', async () => {
+  const agent = { tail: Promise.resolve() };
+  const action = fn => Agent.prototype.exclusive.call(agent, fn);
+  const first = action(() => ({ rows: [1, 2] }));
+  const failed = action(() => { throw Error('action failed'); });
+  const next = action(() => ({ rows: [3, 4] }));
+  assert.deepEqual(await first, { rows: [1, 2] });
+  await assert.rejects(failed, /action failed/);
+  assert.deepEqual(await next, { rows: [3, 4] });
+  assert.equal(await agent.tail, undefined);
+});
+
 async function fixture(t) {
   const dir = await temp(t), hist = history(), wallet = testWallet(), network = 'dmw-kit-test', secret = Buffer.alloc(32, 9);
   const store = await Store.open(join(dir, 'service')), files = new Files(join(dir, 'static'));

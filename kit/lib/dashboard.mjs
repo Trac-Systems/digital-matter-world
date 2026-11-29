@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { DashboardState, dashboardCheck, dashboardError } from './dashboard-state.mjs';
 
 const hash = value => createHash('sha256').update(value).digest();
@@ -32,20 +33,30 @@ async function proxy(req, res, url, upstream) {
     /^\/web-api\/public-mints\/bulk\/(?:start|[0-9a-f]{64}(?:\/(?:payment|inscriptions))?)$/.test(url.pathname)) {
     if (typeof requester === 'string' && /^[0-9a-f]{64}$/.test(requester)) headers['x-mint-requester-secret'] = requester;
   }
-  const init = { method: req.method, redirect: 'manual', headers, signal: AbortSignal.timeout(url.pathname.startsWith('/events') ? 3600000 : 30000) };
-  if (req.method === 'POST') { init.body = JSON.stringify(await body(req)); headers['content-type'] = 'application/json'; }
-  // /me is this dashboard's own page; the site's shell renders it.
-  const response = await fetch(new URL(url.pathname === '/me' ? '/' : url.pathname + url.search, upstream), init);
-  const type = response.headers.get('content-type') ?? 'application/octet-stream';
-  res.statusCode = response.status; res.setHeader('Content-Type', type);
-  const retry = response.headers.get('retry-after'); if (retry) res.setHeader('Retry-After', retry);
-  if (type.startsWith('text/html')) {
-    const html = (await response.text()).replace('<script type="module" src="/web/app.js"></script>', '<script src="/local/flag.js"></script><script type="module" src="/web/app.js"></script>');
-    res.end(html); return;
+  if (res.destroyed) return;
+  const client = new AbortController();
+  const disconnect = () => { if (!res.writableFinished) client.abort(); };
+  const timeout = setTimeout(() => client.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')),
+    url.pathname.startsWith('/events') ? 3600000 : 30000).unref();
+  res.once('close', disconnect);
+  try {
+    const init = { method: req.method, redirect: 'manual', headers, signal: client.signal };
+    if (req.method === 'POST') { init.body = JSON.stringify(await body(req)); headers['content-type'] = 'application/json'; }
+    // /me is this dashboard's own page; the site's shell renders it.
+    const response = await fetch(new URL(url.pathname === '/me' ? '/' : url.pathname + url.search, upstream), init);
+    const type = response.headers.get('content-type') ?? 'application/octet-stream';
+    res.statusCode = response.status; res.setHeader('Content-Type', type);
+    const retry = response.headers.get('retry-after'); if (retry) res.setHeader('Retry-After', retry);
+    if (type.startsWith('text/html')) {
+      const html = (await response.text()).replace('<script type="module" src="/web/app.js"></script>', '<script src="/local/flag.js"></script><script type="module" src="/web/app.js"></script>');
+      res.end(html); return;
+    }
+    if (response.body) await pipeline(Readable.fromWeb(response.body), res);
+    else res.end();
+  } finally {
+    clearTimeout(timeout);
+    res.off('close', disconnect);
   }
-  if (!response.body) { res.end(); return; }
-  const stream = Readable.fromWeb(response.body);
-  stream.on('error', () => res.destroy()); res.on('close', () => stream.destroy()); stream.pipe(res);
 }
 
 export async function serveDashboard(context, { port = 0, state = new DashboardState(context), control } = {}) {
@@ -197,6 +208,7 @@ export async function serveDashboard(context, { port = 0, state = new DashboardS
       // and payment flow. Only the HTML shell gains the local "My agent" page.
       await proxy(req, res, url, upstream); return;
     } catch (error) {
+      if (res.destroyed) return;
       // Opt-in local diagnostics: the owner's terminal only, never the page.
       if (process.env.DMW_DASHBOARD_DEBUG === '1') process.stderr.write(`dashboard ${req.method} ${req.url.split('?')[0]}: ${String(error?.stack ?? error).slice(0, 2000)}\n`);
       if (!res.headersSent) json({ error: dashboardError(error), ...(error.code === 'link_job_running' ? { job: error.job } : {}) }, [400, 401, 403, 404, 409, 413, 415, 429, 502, 503].includes(error.status) ? error.status : 500);

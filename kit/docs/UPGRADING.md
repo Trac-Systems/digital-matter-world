@@ -1,3 +1,20 @@
+# Kit 0.2.11 found-slot cache
+
+Install the reviewed optional kit update with Node 24.22.1 or newer 24.x and
+restart the dashboard using the same config and player directory. The kit
+automatically imports the old found-slot JSON checkpoint and resumes its
+cursor or revision. It keeps the old cache file for rollback and leaves the
+signer, journal, signed actions and verified headers in place.
+
+The SQLite cache grows with the found-slot data and available disk space. Kit
+0.2.11 has no default 64 MiB limit and needs no new configuration. An existing
+`miningReads.cacheBytes` value remains an explicit disk limit. Omit that
+setting if you prefer automatic capacity. The default selector reads compact
+height buckets without loading the full index into JavaScript memory. A cold
+cache continues downloading across passes and selects claims once it reaches
+a complete revision. Kit 0.2.11 also cancels proxied reads when the local
+dashboard client disconnects.
+
 # Kit 0.2.10: booking and finder deadlines
 
 This optional kit update fixes hunting outcomes and adds `my_finds`; it does not

@@ -14,7 +14,7 @@ import { rules } from '../../service/src/rules.mjs';
 import { temp, cleanup } from './helpers.mjs';
 
 test('100000 claimed slots across five patterns: identical choices with bounded incremental GETs', { timeout: 120000 }, async t => {
-  const directory = await temp(t), store = await Store.open(join(directory, 'gateway'));
+  const directory = await temp(t), store = await Store.openForMaintenance(join(directory, 'gateway'));
   cleanup(t, () => store.close()); await store.put('meta', 'ruleState', { batchVersion: 2, counted: '25000' });
   const patterns = Array.from({ length: 5 }, (_, number) => ({ number, key: 'ab'.repeat(32), name: 'digits' + number,
     pat: '[0-9]', fld: 4, dt: 'n', knownMatchCount: '20000' }));
@@ -77,6 +77,8 @@ test('100000 claimed slots across five patterns: identical choices with bounded 
   let ready;
   do { requests = 0; ready = await bounded.sync(patterns); catchup.push(requests); assert.ok(requests <= 8); } while (!ready);
   assert.deepEqual(ready, baseline); assert.deepEqual(catchup, [8, 8, 8, 1]);
+  const cacheBytes = (await stat(agent.takenCache.path)).size;
+  assert.ok(cacheBytes < 100000, 'dense found slots fit in less than one byte per slot');
   t.diagnostic(JSON.stringify({ claimedSlots: 100000, patterns: 5, before, cold: coldRequests, unchanged, changed, restart,
-    catchupWithEightRequestBudget: catchup, beforeBytes, coldBytes, unchangedBytes, changedBytes, cacheBytes: (await stat(agent.takenCache.path)).size }));
+    catchupWithEightRequestBudget: catchup, beforeBytes, coldBytes, unchangedBytes, changedBytes, cacheBytes }));
 });

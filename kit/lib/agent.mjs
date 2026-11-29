@@ -17,6 +17,7 @@ import { signMove, signOwnerRequest, signPaymentIntent, signPlotRequest, mintExp
 import { checkedHeader, assertHeaderChain, loadClaimHeaders } from './headers.mjs';
 import { checkProposal } from './search.mjs';
 import { chooseClaims } from '../strategies/default.mjs';
+import { usesCompactTaken } from '../strategies/claim-hunt.mjs';
 import { transactionCommand } from './trac.mjs';
 import { amountView } from './reads.mjs';
 import { bitcoinAddress } from './addresses.mjs';
@@ -59,7 +60,7 @@ export class Agent {
   }
   exclusive(fn) {
     const result = this.tail.then(fn).then(publicIdentities);
-    this.tail = result.catch(() => {});
+    this.tail = result.then(() => {}, () => {});
     return result;
   }
   async reconcileAction(id, cache = {}) {
@@ -644,30 +645,36 @@ export class Agent {
       } catch (e) { this.journal.mark(id, 'unknown'); throw e; } finally { this.journal.finishTurn(); }
     });
   }
-  async takenSlots(patterns) {
-    const taken = {};
+  async takenSlots(patterns, select) {
     const v2 = patterns.filter(pattern => patternId(pattern).startsWith('p2:'));
-    if (v2.length) {
-      this.takenCache ??= new TakenCache({ service: this.service, directory: this.journal?.directory, settings: this.miningReads,
-        scope: JSON.stringify([this.network, this.service.origin, this.service.gateway, this.journal?.scope]) });
-      const cached = await this.takenCache.sync(v2);
-      if (cached === null) return null;
-      Object.assign(taken, cached);
+    const legacy = patterns.filter(pattern => !patternId(pattern).startsWith('p2:'));
+    const addLegacy = async taken => {
+      for (const pattern of legacy) {
+        const blocks = new Set(), cursors = new Set(); let cursor;
+        do {
+          const asset = patternId(pattern);
+          const page = await this.service.readPage(`/patterns/${asset}/blocks`, { found: true, limit: 200, cursor });
+          const next = nextCursor(page);
+          check(Array.isArray(page.rows), 'Invalid found index page');
+          for (const row of page.rows) {
+            const block = readInteger(row.block);
+            check(integer(block) && (row.found || row.minted), 'Invalid found index row'); blocks.add(block);
+          }
+          cursor = next; check(!cursor || !cursors.has(cursor), 'Repeated found index cursor'); cursors.add(cursor);
+        } while (cursor);
+        taken[pattern.number] = blocks;
+      }
+      return taken;
+    };
+    if (!v2.length) {
+      const taken = await addLegacy({});
+      return select ? select(taken) : taken;
     }
-    for (const pattern of patterns.filter(pattern => !patternId(pattern).startsWith('p2:'))) {
-      const blocks = new Set(), cursors = new Set(); let cursor;
-      do {
-        const asset = patternId(pattern);
-        const page = await this.service.readPage(`/patterns/${asset}/blocks`, { found: true, limit: 200, cursor });
-        const next = nextCursor(page);
-        check(Array.isArray(page.rows), 'Invalid found index page');
-        for (const row of page.rows) { const block = readInteger(row.block);
-          check(integer(block) && (row.found || row.minted), 'Invalid found index row'); blocks.add(block); }
-        cursor = next; check(!cursor || !cursors.has(cursor), 'Repeated found index cursor'); cursors.add(cursor);
-      } while (cursor);
-      taken[pattern.number] = blocks;
-    }
-    return taken;
+    this.takenCache ??= new TakenCache({ service: this.service, directory: this.journal?.directory, settings: this.miningReads,
+      scope: JSON.stringify([this.network, this.service.origin, this.service.gateway, this.journal?.scope]) });
+    if (select) return this.takenCache.sync(v2, async taken => select(await addLegacy(taken)));
+    const taken = await this.takenCache.sync(v2);
+    return taken === null ? null : addLegacy(taken);
   }
   async runOnce({ history, source, strategy = chooseClaims }) {
     const head = await this.trac.head(), patterns = await this.patternDefinitions();
@@ -687,11 +694,22 @@ export class Agent {
       const event = { window: summary.tip, claimableHeight: summary.height ?? head.counted, hash: summary.tipHash };
       const bytes = history.raw(summary.tip), raw = typeof bytes === 'string' ? bytes : Buffer.from(bytes).toString('hex');
       const saved = this.journal.get(`claim/${event.window}`), selection = saved && claimSelection(saved.body.p), settings = await this.trac.settings();
-      const taken = selection ? null : await this.takenSlots(patterns);
-      if (!selection && taken === null) return { ...await sendHeader(), claimState: 'taken_syncing',
-        message: 'The found-slot cache is catching up. Mining will resume after a complete revision is available.' };
-      const plots = selection?.plots ?? await strategy({ history, patterns: publicIdentities(patterns), owner: this.address,
-        taken, claimsPerWindow: settings.values?.claimsPerWindow ?? settings.claimsPerWindow ?? CLAIM_DEFAULTS.claimsPerWindow, claimableHeight: event.claimableHeight, window: event.window });
+      let plots = selection?.plots;
+      if (!selection) {
+        const select = taken => strategy({ history, patterns: publicIdentities(patterns), owner: this.address,
+          taken, claimsPerWindow: settings.values?.claimsPerWindow ?? settings.claimsPerWindow ?? CLAIM_DEFAULTS.claimsPerWindow,
+          claimableHeight: event.claimableHeight, window: event.window });
+        const compact = usesCompactTaken(strategy);
+        let result;
+        try { result = await this.takenSlots(patterns, compact ? select : undefined); }
+        catch (error) {
+          if (error.code !== 'taken_cache_limit') throw error;
+          return { ...await sendHeader(), claimState: error.code, message: error.message };
+        }
+        if (result === null) return { ...await sendHeader(), claimState: 'taken_syncing',
+          message: 'The found-slot cache is catching up. Mining will resume after a complete revision is available.' };
+        plots = compact ? result : await select(result);
+      }
       if (plots.length) return { ...await this.claim({ event, plots, history, patterns, header: selection?.header ?? { height: summary.tip, raw } }), window: event.window, plots, patterns: [...new Set(plots.flatMap(p => p.patterns))].sort((a, b) => a - b) };
       return this.headers({ height: summary.tip, raw, history });
     }

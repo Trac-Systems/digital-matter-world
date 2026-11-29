@@ -1,10 +1,13 @@
-import { KIT_VERSION, KIT_DOWNLOAD_URL } from '../../rules/src/kit-release.js';
+import { KIT_DOWNLOAD_URL } from '../../rules/src/kit-release.js';
+import kitPackage from '../package.json' with { type: 'json' };
 import { open } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { financialMintId } from '../../rules/src/financial-mint.js';
 import { linkId, stableJSON } from '../../rules/src/index.js';
 import { check, sha256, privateRead, atomicWrite } from './check.mjs';
 import { NETWORK_FIELDS, networkProfile, validatePlayerConfig } from './network.mjs';
+
+const KIT_VERSION = kitPackage.version;
 
 export function requireKitVersion(minimum) {
   const parts = value => /^\d+\.\d+\.\d+$/.test(value) ? value.split('.').map(BigInt) : null;
